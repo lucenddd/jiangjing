@@ -9,17 +9,17 @@ source.exclude_exts = spec,ico
 version = 1.0
 version.code = 1
 
-# 团子头像图标 + 启动画面
 icon.filename = android_icon_512.png
 presplash.filename = android_icon_512.png
 orientation = portrait
 fullscreen = 0
 
 android.permissions = INTERNET
-android.api = 35
+android.api = 33
 android.minapi = 21
-android.sdk = 35
+android.sdk = 33
 android.ndk = 25b
+android.build_tools_version = 33.0.2
 android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
 
