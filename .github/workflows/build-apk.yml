@@ -21,27 +21,8 @@ jobs:
             libffi-dev libssl-dev libsqlite3-dev liblzma-dev \
             openjdk-17-jdk autoconf libtool pkg-config
 
-      - name: Install buildozer and cython
-        run: python3 -m pip install --user buildozer cython
-
-      - name: Preinstall stable build-tools
-        run: |
-          export PATH="$HOME/.local/bin:$PATH"
-          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
-          export PATH="$JAVA_HOME/bin:$PATH"
-          buildozer android debug 2>&1 || true
-          SDKROOT="$HOME/.buildozer/android/platform/android-sdk"
-          mkdir -p "$SDKROOT"
-          SDKMGR="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [ ! -x "$SDKMGR" ]; then
-            SDKMGR=$(find "$SDKROOT" -type f -name sdkmanager 2>/dev/null | head -n 1)
-          fi
-          echo "sdkmanager = $SDKMGR"
-          if [ -n "$SDKMGR" ] && [ -x "$SDKMGR" ]; then
-            chmod +x "$SDKMGR" || true
-            yes | "$SDKMGR" --sdk_root="$SDKROOT" "build-tools;33.0.2" 2>&1 || true
-          fi
-          ls -la "$SDKROOT/build-tools" 2>/dev/null || true
+      - name: Install buildozer and cython (pinned stable versions)
+        run: python3 -m pip install --user "buildozer==1.5.0" "cython==0.29.37"
 
       - name: Build APK
         run: |
