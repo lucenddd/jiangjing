@@ -1,0 +1,31 @@
+[app]
+title = 江景驿站·移动版
+package.name = jiangjing
+package.domain = org.jiangjing
+source.dir = .
+source.main = main.py
+source.include_exts = py,png,jpg,jpeg
+source.exclude_exts = spec,ico
+version = 1.0
+version.code = 1
+
+# 团子头像图标 + 启动画面
+icon.filename = android_icon_512.png
+presplash.filename = android_icon_512.png
+orientation = portrait
+fullscreen = 0
+
+android.permissions = INTERNET
+android.api = 35
+android.minapi = 21
+android.sdk = 35
+android.ndk = 25b
+android.archs = arm64-v8a, armeabi-v7a
+android.accept_sdk_license = True
+
+requirements = python3,kivy
+log_level = 2
+
+[buildozer]
+log_level = 2
+warn_on_root = 0
