@@ -33,7 +33,10 @@ jobs:
           mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
           ln -sfn "$SDK/cmdline-tools/latest/bin" "$SDK/cmdline-tools/bin"
           chmod +x "$SDK/cmdline-tools/latest/bin/"*
-          echo "sdkmanager installed at $SDK/cmdline-tools/bin/sdkmanager"
+          # buildozer 还会在老式 tools/bin 路径找 sdkmanager，一并兼容
+          mkdir -p "$SDK/tools"
+          ln -sfn "$SDK/cmdline-tools/latest/bin" "$SDK/tools/bin"
+          echo "sdkmanager ready at both cmdline-tools/bin and tools/bin"
 
       - name: Pre-accept Android SDK licenses
         run: |
