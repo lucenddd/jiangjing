@@ -1,0 +1,45 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            python3-pip build-essential git unzip \
+            zlib1g-dev libncurses5-dev libncursesw5-dev libtinfo-dev \
+            libffi-dev libssl-dev libsqlite3-dev liblzma-dev \
+            openjdk-17-jdk autoconf libtool pkg-config
+
+      - name: Install buildozer and cython (pinned stable versions)
+        run: python3 -m pip install --user "buildozer==1.5.0" "cython==0.29.37"
+
+      - name: Build APK
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          export JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64
+          export PATH="$JAVA_HOME/bin:$PATH"
+          # 降低日志级别，避免日志超过 GitHub 上限被截断看不到错误
+          sed -i 's/^log_level = 2/log_level = 1/' buildozer.spec
+          # p4a 会对共享 venv 反复执行 "pip install -U pip"，升级到 pip 26.x 后
+          # 内部模块不一致（open_rich_spinner ImportError）。锁定 pip=24.0 阻止升级。
+          echo "pip==24.0" > "$RUNNER_TEMP/pip-constraint.txt"
+          export PIP_CONSTRAINT="$RUNNER_TEMP/pip-constraint.txt"
+          buildozer android debug
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jiangjing-apk
+          path: bin/*.apk
+          if-no-files-found: error
