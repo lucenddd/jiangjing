@@ -24,6 +24,17 @@ jobs:
       - name: Install buildozer and cython (pinned stable versions)
         run: python3 -m pip install --user "buildozer==1.5.0" "cython==0.29.37"
 
+      - name: Install Android SDK command-line tools
+        run: |
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK/cmdline-tools"
+          curl -sSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q /tmp/cmdline-tools.zip -d "$SDK/cmdline-tools"
+          mv "$SDK/cmdline-tools/cmdline-tools" "$SDK/cmdline-tools/latest"
+          ln -sfn "$SDK/cmdline-tools/latest/bin" "$SDK/cmdline-tools/bin"
+          chmod +x "$SDK/cmdline-tools/latest/bin/"*
+          echo "sdkmanager installed at $SDK/cmdline-tools/bin/sdkmanager"
+
       - name: Pre-accept Android SDK licenses
         run: |
           LIC="$HOME/.buildozer/android/platform/android-sdk/licenses"
