@@ -6,7 +6,7 @@ import random
 from collections import Counter
 ROLES='团子 栗子 石头 啾啾 泡泡 锦仔 慢慢'.split()
 F=dict(zip(ROLES,'烟烟帆帆江江屿'))
-SK=dict(zip(ROLES,['他人在驿站有效休息，你获得2币。','饮酒额外恢复1体力。','主动挑战前可宣告一次双倍夺金。','演奏免5币入场费。','随机移动后必须调整1点，可任选天气。','首次发动觉醒求缘免体力。','每次演奏额外获得2币。']))
+SK=dict(zip(ROLES,['他人在驿站有效休息，你获得2币。','饮酒额外恢复1体力，且醉酒不因休息解除。','主动挑战前可宣告一次双倍夺金。','演奏免5币入场费。','随机移动后必须调整1点，可任选天气。','求缘一直免体力，可掠夺他人的「缘」。','每回合生活费少扣1币。']))
 LOC=['','江畔驿站','帆顶','三生广场','石屋','石屋','宠物乐园']
 ART=['','inn','sail','square','stone','stone','pet']
 W={'晴':(125,0),'阴':(100,1),'雨':(85,2)}
@@ -81,6 +81,8 @@ class Player:
         self.n=name
         self.bot=bot
         self.m,self.e,self.total,self.hits,self.rest,self.lvl=28,5,0,0,0,0
+        self.temp=0
+        self.temp_expire=0
         self.h=[]
         self.used=Counter()
         self.stamp={}
@@ -90,6 +92,14 @@ class Player:
         self.safe=0
     def skill(self,name):return self.n==name and self.rest>=2
     def cap(self):return 10+2*(403 in self.h)
+    def tempmax(self):return 5
+    def energy(self):return self.e+self.temp
+    def space(self):return max(0,self.cap()-self.e)+max(0,self.tempmax()-self.temp)
+    def spend(self,v):
+        u=min(self.temp,max(0,int(v)))
+        self.temp-=u
+        self.e=max(0,self.e-(int(v)-u))
+        return v
     def use(self,k,limit=99999):
         if k in self.h and self.used[k]<limit:
             self.used[k]+=1
@@ -98,16 +108,62 @@ class Player:
     def drop(self,k):
         self.h.remove(k)
         self.e=min(self.e,self.cap())
+        self.temp=min(self.temp,self.tempmax())
         if k==402:self.buff[402]=0
     def status(self):
-        return f'{self.n}   {self.m}币   {self.e}/{self.cap()}体   累回{self.total}   命中{self.hits}   {len(self.h)}卡'
+        return f'{self.n}   {self.m}币   {self.e}/{self.cap()}+{self.temp}体   累回{self.total}   命中{self.hits}   {len(self.h)}卡'
+EFFECTS={
+ '缘×2':('缘 · 全场唯一',[
+     '所有实际体力恢复×2（永久体力与临时体力均翻倍，溢出部分才进入临时体力）。',
+     '演奏收入×2、战斗夺金×2、战斗胜利奖励×2。',
+     '全场同一时刻只有1人持有；他人求缘成功即可掠夺，缘随之转移，并得4币。',
+     '首次结缘得9币；持缘者破产出局时缘自动消失。']),
+ '醉酒':('醉酒',[
+     '饮酒后进入醉酒；栗子觉醒后，醉酒不再因休息解除。',
+     '栗子饮酒额外恢复1体力；「回甘暖饮」饮酒多恢复1，已醉改为多恢复2。',
+     '「醒酒一口」：醉酒时演奏基础收入+20%，最多3币。',
+     '「醉意上头」：醉酒时战斗点数+2，战败时多损失2币。',
+     '「醉里乾坤」：立即获得4币，后两次演奏基础收入+25%，每次最多4币。']),
+ '结盟':('结盟',[
+     '战斗时可请求盟友支援：盟友加入掷骰，多掷一骰取最高点数。',
+     '支援与卡牌加成合计最多2点；平局重掷。',
+     '「缘线牵引」：与盟友同轮同档预测命中，各多得2币（限1次）。',
+     '任一方破产时联盟自动解除，也可在宠物乐园主动解除。']),
+ '已觉醒':('觉醒技能',[
+     '在驿站完成2次有效休息（实际恢复>0）后觉醒个人技能。',
+     '各精灵技能见「精灵技能」按钮；团子、栗子、石头、啾啾、泡泡、锦仔、慢慢各有不同。']),
+ '预测中':('观天问运',[
+     '预测后两整轮的全场总进账÷人数，分清淡<5、平稳5至不足10、繁荣≥10三档。',
+     '命中得6币，累计命中3次即胜「三生先知」；购卡与支出不会拉低统计收入。',
+     '结算后下一轮可免掷骰回访广场，问运只耗1体力（仍需付币）。']),
+ '战斗保护':('战斗保护',[
+     '主动挑战后，被挑战者获得保护，保护期内不能被再次挑战。',
+     '同一对手也不能连续挑战两次。']),
+ '临时体力':('临时体力',[
+     '永久体力上限10（+「余粮囤积」2），溢出的恢复进入临时体力，上限5。',
+     '临时体力持续1轮，于下一轮轮末消散；消耗体力时优先扣除临时体力。',
+     '临时体力的实际获取同样计入「生生不息」累计恢复。']),
+ '演奏强化':('百业兴隆',[
+     '后两次演奏天气倍率+0.25（最高1.5），且每次少耗1体力（最低1）。']),
+ '醉里乾坤':('醉里乾坤',[
+     '后两次演奏基础收入+25%，每次最多4币。']),
+ '回春储备':('万物回春',[
+     '接下来两次驿站休息各多恢复1体力。']),
+ '下次省体':('云朵蹬步',[
+     '下一次演奏体力消耗-1，最低1。']),
+ '广场回访':('三生回访',[
+     '本轮可免掷骰直接回访三生广场，问运体力消耗减为1。']),
+ '破产出局':('破产出局',[
+     '金币归零且已用完开局救助（或第11轮起归零）即破产出局。',
+     '出局后跳过回合，手牌永久移出全局卡池，不能支援或被挑战。']),
+}
 ROUTES=['富甲江畔','生生不息','三生先知','最后赢家']
 LESSONS=[
 ['先选迎客铃。你从28币、5体起步，依次走完六个骰面，再用五卡组合冲到120币。',
-'驿站深休。阴天额外恢复1点，首次休息后体力回满。',
+'驿站深休。阴天额外恢复1点；永久体满后溢出进临时体力（上限5、持续一轮），同样计入累计恢复。',
 '帆顶选三骰。演奏先付5币，再按天气和迎客铃结算。',
 '问运选晴、平稳。接下来两轮练习对手合计收入32币，四人人均8币。',
-'普通包里选待客手册。购卡支出不会减少统计收入。',
+'石屋仍可买卡包，且每三回合自动发卡（传说40% / 史诗30% / 稀有20% / 普通10%）。卡牌全场共用一池、一经获取不再回池，只能靠战斗掠夺取得。',
 '买一张定向行程卡。轮末查看预测奖励。',
 '挑战石头，胜利后选金币，给后续演奏留足本金。',
 '用行程卡回驿站。第二次有效休息后，啾啾演奏免入场费。',
@@ -117,7 +173,7 @@ LESSONS=[
 ['残局练习。累计恢复还差8点，体力仅剩1点。选择棉软垫，观察有效恢复。',
 '深休。阴天和棉软垫各加1点，本次实际恢复6点，同时觉醒。',
 '演奏消耗3点，给下次恢复腾出空间。体力支出不会倒扣累计值。',
-'小憩即可达标。溢出上限的部分不计，第三次休息还有奖励。'],
+'小憩即可达标。永久体满10后溢出进入临时体力（上限5，持续一轮），临时恢复也计入累计，第三次休息还有奖励。'],
 ['从零次命中开始。选旧传单减少问运费用。每次统计接下来两整轮，奖励不重复计入。',
 '选择晴天和平稳。练习对手两轮共赚32，四人平均8，落在5至不足10。',
 '回驿站恢复体力。第一个统计轮只有16币进账，暂不结算。',
@@ -135,7 +191,7 @@ LESSONS=[
 BASIC,PREMIUM=4,7
 class Game:
     def __init__(self,names,solo=True,teach=False,seed=None,classic=False):
-        self.goal=24 if classic else 25
+        self.goal=24 if classic else 40
         self.classic=classic
         self.rng=random.Random(19 if teach else seed)
         self.teach=teach
@@ -165,14 +221,22 @@ class Game:
         if count:self.gdp[self.r]+=v
         self.say(f'{p.n} {why} +{v}币')
     def heal(self,p,v):
-        # 缘状态使所有来源的实际体力恢复翻倍，再统一受体力上限约束。
+        # 永久体力上限10（+403）、临时体力上限5；缘状态恢复翻倍。
+        # 先补永久体力，溢出进入临时体力；两部分实际增加量都计入生生不息。
         base=max(0,int(v))
         boosted=base*(2 if p.bond else 1)
-        actual=min(boosted,max(0,p.cap()-p.e))
-        p.e+=actual
+        to_perm=min(boosted,max(0,p.cap()-p.e))
+        to_temp=min(boosted-to_perm,max(0,p.tempmax()-p.temp))
+        actual=to_perm+to_temp
+        p.e+=to_perm
+        if to_temp:
+            p.temp+=to_temp
+            p.temp_expire=self.r+1
         p.total+=actual
         if p.bond and base:
-            self.say(f'{p.n} 缘状态恢复翻倍：基础{base} → 实际恢复{actual}体力，累计{p.total}')
+            self.say(f'{p.n} 缘状态恢复翻倍：基础{base} → 实际恢复{actual}体力（永久{to_perm}/临时{to_temp}），累计{p.total}')
+        elif to_temp:
+            self.say(f'{p.n} 恢复{actual}体力（永久{to_perm}/临时{to_temp}，临时持续一轮），累计{p.total}')
         else:
             self.say(f'{p.n} 恢复{actual}体力，累计{p.total}')
         return actual
@@ -187,14 +251,19 @@ class Game:
             if p.m<=0:
                 if self.r<=10 and not p.used['救']:
                     p.used['救']=1
-                    self.gain(p,8,'开局救助（不计预测）',False)
+                    self.gain(p,6,'开局救助（不计预测）',False)
                 else:
                     p.broke=True
                     p.pred=None
+                    p.bond=False
+                    p.temp=0
                     if p.ally:
                         p.ally.ally=None
                         p.ally=None
+                    for k in p.h:
+                        if k!=T:self.spent.add(k)
                     p.h.clear()
+                    p.e=min(p.e,p.cap())
                     if self.tax and self.tax[0]==p:self.tax=None
                     self.say(p.n+' 破产出局')
         for p in self.ps:
@@ -219,13 +288,15 @@ class Game:
         self.spent.add(k)
         self.say(p.n+' 发动 '+N[k])
     def pool(self,p,level):
-        taken=self.spent.union(*(x.h for x in self.ps))
-        return [k for k in N if k!=T and k not in taken and role(k) in ('',p.n) and tier(k)<=level]
+        # 全局共用卡池：一经获取即出池，替换/回收/发动/破产都不回池，只能靠战斗掠夺转移
+        return [k for k in N if k!=T and k not in self.spent and role(k) in ('',p.n) and tier(k)<=level]
     def take(self,p,k):
         if len(p.h)==5:
             j=yield from self.ask(p,'腾出一格 · 替换旧卡',{j:N[j] for j in p.h},min(p.h,key=tier),'cards')
             p.drop(j)
+            if j!=T:self.spent.add(j)
         p.h.append(k)
+        if k!=T:self.spent.add(k)
         self.say(p.n+' 获得 '+N[k])
     def pack(self,p,level):
         pool=self.pool(p,level)
@@ -237,20 +308,33 @@ class Game:
             arr=[best]+[i for i in arr if i!=best][:2]
         k=yield from self.ask(p,'选择一张 · 点图看详情',{k:N[k] for k in arr},best,'cards')
         yield from self.take(p,k)
+    def card_drop(self,p):
+        # 每三回合：传说40% / 史诗30% / 稀有20% / 普通10%，三选一
+        lv=self.rng.choices([4,3,2,1],[40,30,20,10],k=1)[0]
+        pool=[k for k in self.pool(p,lv) if tier(k)==lv] or self.pool(p,lv)
+        if not pool:
+            self.say('全局卡池已空，本轮无新卡可发')
+            return
+        arr=self.rng.sample(pool,min(len(pool),3))
+        best=max(arr,key=lambda k:(R[k]==['预判','金币','对战','体力'][p.goal],tier(k)))
+        label=['','普通','稀有','史诗','传说'][lv]
+        k=yield from self.ask(p,f'三回合卡匣 · 本轮等级「{label}」 · 三选一',{k:N[k] for k in arr},best,'cards')
+        self.count+=1
+        yield from self.take(p,k)
     def inn(self,p):
         cost=2-(204 in p.h)
         opts={0:'小憩 · 免费恢复2'}
         if p.m>cost:opts[1]=f'深休 · {cost}币恢复4'
         if p.m>2:opts[2]='饮酒 · 2币恢复1，醉至下次休息'
-        a=yield from self.ask(p,'驿站 · 天气另加'+str(W[self.w][1])+'体力（饮酒除外）',opts,1 if (self.teach and not (self.route==1 and self.r==3)) or (not self.teach and p.m>=4 and p.cap()-p.e>=4) else 0)
+        a=yield from self.ask(p,'驿站 · 天气另加'+str(W[self.w][1])+'体力（饮酒除外）',opts,1 if (self.teach and not (self.route==1 and self.r==3)) or (not self.teach and p.m>=4 and p.space()>=4) else 0)
         if a==2:
             p.m-=2
             self.heal(p,1+p.skill('栗子')+(502 in p.h)*(1+p.drunk))
             p.drunk=True
             return
         p.m-=a*cost
-        p.drunk=False
-        b=self.first(p,105)+a*(204 in p.h)+2*(p.e<=3 and 401 in p.h)+(403 in p.h)+(p.buff[1102]>0)
+        if not p.skill('栗子'):p.drunk=False
+        b=self.first(p,105)+a*(204 in p.h)+2*(p.energy()<=3 and 401 in p.h)+(403 in p.h)+(p.buff[1102]>0)
         if p.buff[1102]:p.buff[1102]-=1
         if 402 in p.h:p.buff[402]=1
         if self.heal(p,2+2*a+W[self.w][1]+min(3,b)):
@@ -263,26 +347,26 @@ class Game:
                 opts={0:f'{4+3*i}币',1:f'恢复{2+i}体力'}
                 if len(p.h)<5:opts[2]='定向行程卡'
                 if p.use(205,2):opts[3]=f'{3+2*i}币与2体力'
-                j=yield from self.ask(p,['普通','稀有','史诗'][i]+' · 休息奖励',opts,0 if self.teach else 1 if p.e+2<=p.cap() else 0)
+                j=yield from self.ask(p,['普通','稀有','史诗'][i]+' · 休息奖励',opts,0 if self.teach else 1 if p.space()>=2 else 0)
                 if j==2:yield from self.take(p,T)
                 if j in (0,3):self.gain(p,4+3*i if j==0 else 3+2*i,'里程碑')
                 self.heal(p,([0,2+i,0,2][j])+2*p.use(304,2))
     def play(self,p):
         fee=0 if p.skill('啾啾') else 5
-        if 1101 in p.h and p.e and p.m>=fee and (yield from self.ask(p,'百业兴隆 · 后两场强化',{1:'启用',0:'保留'})):
+        if 1101 in p.h and p.energy() and p.m>=fee and (yield from self.ask(p,'百业兴隆 · 后两场强化',{1:'启用',0:'保留'})):
             self.burn(p,1101)
             p.buff[1101]=2
         boost=p.buff[1101]>0
         rate=min(150,W[self.w][0]+25*boost)
         costs={n:max(1,n-(203 in p.h)-p.buff[402]-boost) for n in (1,2,3)}
-        opts={n:f'{n}骰演奏 · {fee}币 / {c}体力' for n,c in costs.items() if p.e>=c and p.m>=fee}
-        if p.m<10 or not p.e:opts[0]='临工 · 免费获得8币'
+        opts={n:f'{n}骰演奏 · {fee}币 / {c}体力' for n,c in costs.items() if p.energy()>=c and p.m>=fee}
+        if p.m<10 or not p.energy():opts[0]='临工 · 免费获得8币'
         n=yield from self.ask(p,f'帆顶 · 倍率 ×{rate/100:g}  熟练 {p.lvl}/8',opts,0 if not self.teach and p.m<8 and 0 in opts else max(opts))
         if not n:
             self.gain(p,8,'临工')
             return
         p.m-=fee
-        p.e-=costs[n]
+        p.spend(costs[n])
         p.buff[402]=0
         p.buff[1101]-=int(boost)
         dice=[6 if self.teach else self.rng.randint(1,6) for _ in range(n)]
@@ -303,7 +387,7 @@ class Game:
         if n==1 and p.use(1003,4):fixed+=2+(s==6)
         fixed=min(6,fixed)
         prof=p.lvl//2+(0 if self.classic else max(0,min(4,p.lvl-1))*5//2)
-        gross=(base+pct+fixed+prof+2*p.skill('慢慢'))*(2 if p.bond else 1)
+        gross=(base+pct+fixed+prof)*(2 if p.bond else 1)
         self.say(f'{dice} ×{rate/100:g} → {base}，熟练+{prof} 比例+{pct} 固定+{fixed}，花{fee}币{costs[n]}体')
         if self.tax and self.tax[0]!=p and self.tax[1]<self.r<=self.tax[1]+2:
             cut=min(self.tax[2],gross*15//100)
@@ -328,24 +412,32 @@ class Game:
         self.say(f'{start}至{end}轮预定{w}天')
     def plaza(self,p):
         fee=2-int(107 in p.h and p.used[107]<3)
-        free=p.skill('锦仔') and not p.used['缘']
+        free=p.skill('锦仔')
+        holder=next((q for q in self.ps if q.bond and q!=p),None)
         opts={}
         energy=1 if p.buff['返']==self.r else 2
-        if not p.pred and p.m>fee and p.e>=energy:opts[1]=f'观天问运 · {fee}币 / {energy}体力'
-        if not p.bond and (free or p.e>=2):opts[2]=f"求缘 · {0 if free else 2}体力，成功率 {min(5,2+p.used['试'])}/6，成功得9币，缘状态：体力恢复、演奏收益与战斗夺金翻倍"
+        if not p.pred and p.m>fee and p.energy()>=energy:opts[1]=f'观天问运 · {fee}币 / {energy}体力'
+        if not p.bond and (free or p.energy()>=2):
+            head=('掠夺'+holder.n+'的「缘」' if holder else '全场唯一「缘」')
+            opts[2]=f"求缘 · {0 if free else 2}体力，成功率 {min(5,2+p.used['试'])}/6，成功得{4 if holder else 9}币，{head}：体力恢复、演奏收益与战斗夺金翻倍"
         opts[0]='静坐 · 恢复1体力'
-        a=yield from self.ask(p,'三生广场'+(' · 已有预测' if p.pred else ''),opts,1 if self.teach else 2 if p.goal==1 and 2 in opts else None)
+        a=yield from self.ask(p,'三生广场'+(' · 已有预测' if p.pred else ''),opts,1 if self.teach else 2 if (2 in opts and (p.goal==1 or holder or free)) else None)
         if not a:self.heal(p,1)
         elif a==2:
             if free:p.used['缘']=1
-            else:p.e-=2
+            else:p.spend(2)
             p.bond=True if self.teach else self.rng.randrange(6)<min(5,2+p.used['试'])
             p.used['试']+=1
-            if p.bond:self.gain(p,9,'结缘')
+            if p.bond:
+                if holder:
+                    holder.bond=False
+                    self.say(p.n+' 掠夺了 '+holder.n+' 的「缘」')
+                    self.gain(p,4,'掠夺结缘')
+                else:self.gain(p,9,'结缘')
             else:self.say('求缘未成，下次机会增加，最高5/6')
         else:
             p.m-=fee
-            p.e-=energy
+            p.spend(energy)
             p.use(107,3)
             yield from self.weather(p,self.r+1,self.r+2)
             if p.use(803,1):self.lock=self.r+1
@@ -397,13 +489,17 @@ class Game:
             if d['mode']==903 and 903 in p.h and (yield from self.ask(p,'并肩同游',{1:'调整下轮天气',0:'不使用'})):
                 p.use(903,1)
                 yield from self.weather(p,self.r+1,self.r+1)
+        for p in self.ps:
+            if p.temp and self.r>=p.temp_expire:
+                p.temp=0;p.temp_expire=0
+                self.say(p.n+' 临时体力消散')
     def shop(self,p):
         opts={}
         for a,price,l,label in [(1,BASIC,2,'普通包 · 普通至稀有'),(2,PREMIUM,4,'珍藏包 · 含史诗传说卡池')]:
             size=min(3 if a==1 else 4,len(self.pool(p,l)))
             if size and p.m>price:opts[a]=f'{label} {size}选1 / {price}币 · 余{p.m-price}币'
         if p.m>2 and p.h.count(T)<5:opts[3]='定向行程卡 · 2币/张，可多买，不可回收'
-        if any(k!=T for k in p.h):opts[4]='回收一张 · 获得3币（行程卡不可回收）'
+        if any(k!=T for k in p.h):opts[4]='回收一张 · 获得3币（不回池，仅可掠夺他人）'
         opts[0]='离开石屋'
         best=0
         if self.teach:best=0 if self.route==2 else 1 if self.r==4 else 3
@@ -411,7 +507,7 @@ class Game:
         elif not (p.goal==0 and not p.pred and T not in p.h and len(p.h)<5) and len(p.h)<5 and p.m>=BASIC+7 and (len(p.h)-p.h.count(T)<2 or self.rng.random()<.4):
             best=2 if 2 in opts and p.m>=PREMIUM+10 and self.rng.random()<.55 else 1
         elif 3 in opts and T not in p.h and len(p.h)<5:best=3
-        a=yield from self.ask(p,'石屋 · 卡组上限5张',opts,best)
+        a=yield from self.ask(p,'石屋 · 卡组上限5张（另每三回合自动发卡，全场卡池共用）',opts,best)
         if a in (1,2):
             p.m-=BASIC if a==1 else PREMIUM
             self.count+=1
@@ -422,11 +518,13 @@ class Game:
                 if len(p.h)==5:
                     k=yield from self.ask(p,'选择替换',{k:N[k] for k in p.h if k!=T},kind='cards')
                     p.drop(k)
+                    if k!=T:self.spent.add(k)
                 p.m-=2
                 yield from self.take(p,T)
         elif a==4:
             k=yield from self.ask(p,'回收哪张？',{k:N[k] for k in p.h if k!=T},min([k for k in p.h if k!=T],key=tier),'cards')
             p.drop(k)
+            self.spent.add(k)
             self.gain(p,3,'回收')
     def battle(self,p):
         cost=2-(602 in p.h)
@@ -454,7 +552,7 @@ class Game:
             return
         q=yield from self.ask(p,'挑战谁？',{q:q.status() for q in targets},targets[0] if self.teach else max(targets,key=lambda x:(x.m<=12 if p.goal==2 else False,x.m)))
         p.last=q
-        q.safe=self.r+2
+        q.safe=self.r+1
         special=1103 in p.h and (yield from self.ask(p,D[1103],{1:'凯旋之约',0:'保留'}))
         if special:self.burn(p,1103)
         double=p.skill('石头') and not p.used['双'] and (yield from self.ask(p,'本局一次',{1:'宣告双倍夺金',0:'保留'}))
@@ -491,7 +589,7 @@ class Game:
         wh,lh=bonus[w][1],bonus[l][1]
         hunter=w==p and self.first(w,603)
         knot=102 in lh and self.first(l,102)
-        loss=((12 if w==p else 4)+2*shields[w]+2*hunter)*(2 if w==p and double else 1)
+        loss=((14 if w==p else 5)+2*shields[w]+2*hunter)*(2 if w==p and double else 1)
         loss+=2*(503 in lh and l.drunk)-2*knot-(902 in lh)*(2+l.bond)
         amount=min(l.m,max(0,loss)*(2 if w.bond else 1),4 if shields[l] else 99)
         if special and l==p:amount=0
@@ -516,16 +614,16 @@ class Game:
     def turn(self,p):
         if p.broke:return
         p.poor=p.m<10
-        p.m=max(0,p.m-2)
+        p.m=max(0,p.m-(1 if p.skill('慢慢') else 2))
         if self.check() or p.broke:return
         if p.use(106,5):self.gain(p,1,'零钱袋')
         for k in (404,504,704,1102):
-            if k not in p.h or (k==404 and p.e<2):continue
-            if (yield from self.ask(p,N[k]+' · '+D[k],{1:'发动',0:'保留'},0 if k==1102 and p.e>5 else 1)):
+            if k not in p.h or (k==404 and p.energy()<2):continue
+            if (yield from self.ask(p,N[k]+' · '+D[k],{1:'发动',0:'保留'},0 if k==1102 and p.energy()>5 else 1)):
                 self.burn(p,k)
                 if k==404:
-                    v=yield from self.ask(p,'消耗体力',{i:f'{i}体力换{i*2}币' for i in range(1,min(5,p.e))})
-                    p.e-=v
+                    v=yield from self.ask(p,'消耗体力',{i:f'{i}体力换{i*2}币' for i in range(1,min(5,p.energy()))})
+                    p.spend(v)
                     self.gain(p,2*v,'大梦初醒')
                 if k==504:
                     p.buff[k]=2
@@ -537,13 +635,13 @@ class Game:
                 if self.check():return
         opts={0:'投掷灵骰'}
         if T in p.h:opts[1]='使用定向行程卡'
-        if p.buff['返']==self.r and p.m>2 and p.e>=1:opts[2]='回访广场 · 免掷骰，问运只耗1体'
-        target=1 if p.e<=2 or p.total>=self.goal-5 and p.e<=6 else 2 if p.m<10 else 3 if p.hits and not p.pred else 6 if sum(x.m>0 for x in self.ps)==2 else 2
-        if p.goal==0 and p.e>=2 and not p.pred and p.m>=5:target=3
-        if p.goal==3 and p.e<=6 and p.m>=6:target=1
-        if p.goal==1 and p.e>=2 and p.m>=5:target=2
+        if p.buff['返']==self.r and p.m>2 and p.energy()>=1:opts[2]='回访广场 · 免掷骰，问运只耗1体'
+        target=1 if p.energy()<=2 or p.total>=self.goal-5 and p.energy()<=6 else 2 if p.m<10 else 3 if p.hits and not p.pred else 6 if sum(x.m>0 for x in self.ps)==2 else 2
+        if p.goal==0 and p.energy()>=2 and not p.pred and p.m>=5:target=3
+        if p.goal==3 and p.energy()<=6 and p.m>=6:target=1
+        if p.goal==1 and p.energy()>=2 and p.m>=5:target=2
         if p.goal==2 and p.m>=2:target=6
-        direct=yield from self.ask(p,'已扣生活费 · 选择行程',opts,(2 if self.route==2 and self.r in (4,7) else int(self.r==7 and self.route==0)) if self.teach else 2 if 2 in opts and (p.goal==0 or p.hits>=1) else 0 if p.pred and p.goal==0 and p.m>=6 and p.e>=2 else 1,'move')
+        direct=yield from self.ask(p,'已扣生活费 · 选择行程',opts,(2 if self.route==2 and self.r in (4,7) else int(self.r==7 and self.route==0)) if self.teach else 2 if 2 in opts and (p.goal==0 or p.hits>=1) else 0 if p.pred and p.goal==0 and p.m>=6 and p.energy()>=2 else 1,'move')
         if direct==2:f=3
         elif direct:
             p.drop(T)
@@ -558,7 +656,7 @@ class Game:
                 f=yield from self.ask(p,'潮汐 · 调整1点',{i:f'{i} · {LOC[i]}' for i in (f-1,f+1) if 1<=i<=6},target)
         self.face=f
         self.say(p.n+' → '+LOC[f])
-        if not p.e and f in (4,5):
+        if not p.energy() and f in (4,5):
             self.heal(p,1)
             self.say('石屋应急补给')
         yield from [None,self.inn,self.play,self.plaza,self.shop,self.shop,self.battle][f](p)
@@ -603,10 +701,14 @@ class Game:
             start=len(self.log)
             yield from self.settle()
             if self.check():break
+            if not self.teach and self.r%3==0:
+                for p in self.ps:
+                    if p.broke:continue
+                    self.p=p
+                    yield from self.card_drop(p)
             if len(self.log)>start:
                 yield self.ps[0],'轮末结算\n'+'\n'.join(self.log[start:]),{0:'下一轮'},'end'
         yield next(x for x in self.ps if x.n==self.win[0]),' · '.join(self.win)+' 胜利！',{0:'返回主页'},'win'
-
 
 if "--test" in sys.argv:
     
@@ -624,7 +726,7 @@ if "--test" in sys.argv:
     g.r=10
     p.m=0
     g.check()
-    assert p.m==8 and not g.gdp[10]
+    assert p.m==6 and not g.gdp[10]
     p.m=0
     p.h=[101,102]
     p.ally=g.ps[1]
@@ -640,7 +742,8 @@ if "--test" in sys.argv:
             p,t,o,k=it.send(rng.choice(list(o)))
             cards=[c for x in g.ps for c in x.h if c!=T]
             assert len(set(cards))==len(cards)
-            assert all(0<=x.e<=x.cap() and x.m>=0 and len(x.h)<=5 for x in g.ps)
+            assert all(0<=x.e<=x.cap() and 0<=x.temp<=5 and x.m>=0 and len(x.h)<=5 for x in g.ps)
+            assert all(c in g.spent for x in g.ps for c in x.h if c!=T)
         assert k=='win',i
     print('300 simulations OK')
     sys.exit(0)
@@ -760,7 +863,8 @@ class River(App):
         self.serial=0
         self.classic=False
         self.pop=None
-        self.fast=False
+        self.auto_bot=True
+        self.bot_delay=0.9
         self.done=set()
         Window.bind(on_keyboard=self.back)
         self.home()
@@ -790,7 +894,7 @@ class River(App):
         self.clear()
         b=self.scroll(self.root)
         label(b,'江 帆 烟 屿',30)
-        label(b,'四途争胜    /    V22.0',14,GOLD)
+        label(b,'四途争胜    /    V24.0',14,GOLD)
         pic(b,SPIRITS/'群像_banner.png',146)
         label(b,'累计恢复、攒钱、预判收入或让对手破产，任选一条胜路。',16)
         button(row(b,56),'新手实战    /    选择一条胜利路线',self.lessons,(.55,.35,.16))
@@ -801,11 +905,12 @@ class River(App):
         def toggle():
             self.classic=not self.classic
             self.home()
-        button(row(b),'切换数值    ·    '+('原案  24体' if self.classic else '标准  25体  /  熟练加薪'),toggle,PANEL)
+        button(row(b),'切换数值    ·    '+('原案  24体' if self.classic else '标准  40体  /  熟练加薪'),toggle,PANEL)
         r=row(b)
         button(r,'玩法说明',self.help)
         button(r,'卡牌图鉴',lambda:self.gallery(list(N)))
         button(r,'音效'+('开' if self.sound else '关'),self.mute)
+        button(row(b),'机器人行动设置    /    确认与速度',self.bot_settings,PANEL)
     def mute(self):
         self.sound=not self.sound
         self.fx()
@@ -864,6 +969,22 @@ class River(App):
         pop.bind(on_dismiss=lambda *_:setattr(self,'pop',None))
         pop.open()
         return b
+    def bot_settings(self):
+        pop=self.modal('机器人行动设置')
+        def finish():
+            pop.dismiss()
+            if self.g:self.render()
+            else:self.home()
+        label(pop,'设置机器人行动是否需要点击确认，以及自动行动的速度。',13,MUTED)
+        label(pop,'行动前是否需点击确认',17,GOLD)
+        r=row(pop)
+        button(r,'自动执行',lambda:(setattr(self,'auto_bot',True),finish()),ACCENT if self.auto_bot else PANEL,13)
+        button(r,'需点击继续',lambda:(setattr(self,'auto_bot',False),finish()),ACCENT if not self.auto_bot else PANEL,13)
+        label(pop,'自动行动速度',17,GOLD)
+        r=row(pop)
+        for name,delay in [('快速',0.25),('标准',0.9),('慢速',1.8)]:
+            button(r,name,lambda delay=delay:(setattr(self,'bot_delay',delay),finish()),ACCENT if self.bot_delay==delay else PANEL,13)
+        label(pop,'当前：'+('自动执行' if self.auto_bot else '需点击继续')+' / '+{0.25:'快速',0.9:'标准',1.8:'慢速'}.get(self.bot_delay,'标准'),13,GOLD)
     def quit_game(self):
         if self.pop:return
         b=self.modal('离开对局')
@@ -872,20 +993,20 @@ class River(App):
     def help(self):
         b=self.modal('玩法说明')
         for title,s in [
-            ('四条胜路',f'累计实际恢复{24 if self.classic else 25}点体力（溢出不计）、持有120币、预测命中3次或仅你有钱。开局28币5体，每回合先扣2币，前10轮，首次结算归零自动补8币，不计进账。此后再归零或第11轮起归零，立即出局。达成任一条件即胜，多人同时达标按座序。'),
-            ('1   驿站','小憩或深休。实际恢复才计次数，2次觉醒，3、5、7次选奖励。天气外的休息卡加成上限3。饮酒不算休息。'),
+            ('四条胜路',f'累计实际恢复{24 if self.classic else 40}点体力（溢出不计）、持有120币、预测命中3次或仅你有钱。开局28币5体，永久体力上限10、另有临时体力上限5，临时体力持续一轮后消散；永久与临时体力的实际恢复都计入累计。每回合先扣2币，前10轮首次结算归零自动补6币，不计进账；此后再归零或第11轮起归零，立即出局。达成任一条件即胜，多人同时达标按座序。'),
+            ('1   驿站','小憩或深休。先补永久体力至上限10，溢出进入临时体力（上限5，持续一轮），两部分实际恢复均计入累计与休息次数，2次觉醒，3、5、7次选奖励。天气外的休息卡加成上限3。饮酒不算休息。'),
             ('2   帆顶','演奏花5币，掷1至3骰，消耗相应体力。点数和乘天气向下取整，再加熟练、技能与卡牌。比例加成合计最多40%，固定最多6币。每场熟练+1，最高8。每2级多1币。'+('' if self.classic else '标准版额外加薪，2至5级分别加2、5、7、10币，之后保持14。')+'不足10币或体力为0可做临工。'),
-            ('3   三生广场','选择天气，再预测下两完整轮的全场总进账除以人数。费用不抵扣，夺金计一次，预测奖金不递归。人均低于5、5至不足10、至少10分三档。每人同期一份预测。结算后下一轮可免掷骰回访，问运只耗1体力，仍需付币。晴、阴、雨可原地或相邻调整，后选覆盖重叠轮次，期满回阴。双档、改天、改档三选一。求缘耗2体力，成功后「缘」状态使所有体力恢复、演奏收入、战斗夺金与胜利奖励翻倍，不可再求。'),
-            ('4 / 5   石屋','普通包4币三选一，珍藏包7币四选一，余量不足按实展示。定向行程卡2币/张可批购、不可回收。全场同一卡仅一张，行程卡除外。最多5张，替换与回收使卡回池，发动过的传说移出本局。1、2、6行动后有24%概率得到行程卡，有空位才领取。'),
-            ('6   宠物乐园','挑战只花2币、免体力，发起方点数+1（最高6）。盟友可支援，多掷一骰取最高，加成最多2点，平局重掷。胜夺12币或通用常驻卡，败赔4币；有缘则夺金与胜利奖励翻倍。被挑战者获两轮保护，不能连续挑战同一人。'),
-            ('界面','点场景下的按钮行动，选项多时上下滑动。点手牌看完整效果。新手局固定骰点、对手进账及套牌。正式局随机掷骰。')]:
+            ('3   三生广场','选择天气，再预测下两完整轮的全场总进账除以人数。费用不抵扣，夺金计一次，预测奖金不递归。人均低于5、5至不足10、至少10分三档。每人同期一份预测。结算后下一轮可免掷骰回访，问运只耗1体力，仍需付币。晴、阴、雨可原地或相邻调整，后选覆盖重叠轮次，期满回阴。双档、改天、改档三选一。「缘」全场仅有1人持有：求缘耗2体力（锦仔觉醒后一直免体力），首次结缘得9币，成功后所有体力恢复、演奏收入、战斗夺金与胜利奖励翻倍；若他人已持缘，求缘成功可掠夺其「缘」并得4币。'),
+            ('4 / 5   石屋','石屋照常售卖普通包（4币三选一）与珍藏包（7币四选一），另每三回合轮末自动发放卡牌：传说40%、史诗30%、稀有20%、普通10%，从该等级可用卡中三选一。全场玩家共用一个卡池：卡牌一经获取即永久出池，替换、回收、发动或破产都不回池，之后只能通过战斗掠夺从其他玩家手中获得。定向行程卡2币/张可批购、不可回收，不计入共用卡池；最多5张手牌。1、2、6行动后有24%概率得到行程卡，有空位才领取。'),
+            ('6   宠物乐园','挑战只花2币、免体力，发起方点数+1（最高6）。盟友可支援，多掷一骰取最高，加成最多2点，平局重掷。胜夺14币或通用常驻卡，败赔5币；有缘则夺金与胜利奖励翻倍。被挑战者获一轮保护，不能连续挑战同一人。'),
+            ('界面','点场景下的按钮行动，选项多时上下滑动。点顶部任意玩家头像，可查看其当前状态、每项效果说明和全部卡牌；点状态标签可单独查看该效果详情。点手牌看完整效果。机器人行动可在「机器人」设置中选择是否需点击确认与行动速度。新手局固定骰点、对手进账及套牌；正式局随机掷骰。')]:
             label(b,title,19,GOLD)
             label(b,s)
-    def card(self,b,k,fn=None,h=190):
+    def card(self,b,k,fn=None,h=190,zoom=True):
         v=tile(b)
         if k!=T:
             w=put(v,TouchImage(source=str(CARDS/f'{k}.jpg'),fit_mode='contain',size_hint_y=None,height=dp(h)))
-            if fn:w.bind(on_release=lambda *_:self.gallery([k]))
+            if fn or zoom:w.bind(on_release=lambda *_:self.gallery([k]))
         label(v,N[k]+'   /   '+str(k),18)
         label(v,info(k),13,GOLD)
         label(v,D[k],16)
@@ -894,73 +1015,89 @@ class River(App):
         b=self.modal('卡牌详情')
         if not ks:label(b,'尚未持有卡牌')
         if len(ks)<=5:
-            for k in ks:self.card(b,k,h=260)
+            for k in ks:self.card(b,k,h=260,zoom=False)
         else:
             def show(r):
                 body.clear_widgets()
                 for k in ks:
-                    if R[k]==r:self.card(body,k)
+                    if R[k]==r:self.card(body,k,zoom=False)
                 b.parent.scroll_y=1
             r=row(b)
             for a in ['体力','金币','预判','对战','行程']:button(r,a,lambda a=a:show(a),PANEL,13)
             body=stack(b)
             show('体力')
-    def status_chip(self,p):
-        if p.broke:return p.n+' · 出局'
+    def status_tags(self,p):
         tags=[]
+        if p.broke:tags.append('破产出局')
         if p.bond:tags.append('缘×2')
         if p.drunk:tags.append('醉酒')
+        if p.ally:tags.append('结盟')
         if p.rest>=2:tags.append('已觉醒')
-        if p.ally:tags.append('有缘友')
         if p.pred:tags.append('预测中')
+        if p.temp:tags.append('临时体力')
         if p.buff[1101]>0:tags.append('演奏强化')
         if p.buff[504]>0:tags.append('醉里乾坤')
         if p.buff[1102]>0:tags.append('回春储备')
         if p.buff[402]>0:tags.append('下次省体')
-        if p.buff['返']==self.g.r:tags.append('广场回访')
-        if p.safe>self.g.r:tags.append('战斗保护')
-        return p.n+' · '+(' / '.join(tags[:2]) if tags else '常态')
+        if self.g and p.buff['返']==self.g.r:tags.append('广场回访')
+        if self.g and p.safe>self.g.r:tags.append('战斗保护')
+        return tags
+    def status_chip(self,p):
+        tags=self.status_tags(p)
+        return p.n+' · '+(' / '.join(tags[:3]) if tags else '常态')
+    def show_effect(self,tag):
+        title,lines=EFFECTS.get(tag,(tag,['暂无说明']))
+        b=self.modal('状态效果 · '+title)
+        v=tile(b)
+        label(v,title,20,GOLD)
+        for s in lines:label(v,'• '+s,14)
+        if tag=='已觉醒':
+            label(v,'七位精灵觉醒技能',16,GOLD)
+            for x in ROLES:label(v,x+'：'+SK[x],12)
     def buff_lines(self,p):
-        buffs=[]
-        if p.broke:buffs.append('破产出局：不能继续执行常规行动。')
-        if p.bond:buffs.append('缘状态：所有实际体力恢复×2；演奏收入、战斗夺金及胜利奖励×2。')
-        if p.drunk:buffs.append('醉酒：持续至下一次有效休息；醉酒相关卡牌效果生效。')
-        if p.rest>=2:buffs.append('个人技能已觉醒：'+SK[p.n])
-        else:buffs.append(f'个人技能未觉醒：还需{max(0,2-p.rest)}次有效休息。')
-        if p.ally:buffs.append('盟友：'+p.ally.n+'；可按战斗规则请求支援。')
-        if p.safe>self.g.r:buffs.append(f'战斗保护：保护至第{p.safe}轮结束。')
+        lines=[]
+        for tag in self.status_tags(p):
+            title,desc=EFFECTS[tag]
+            lines.append('【'+title+'】'+'；'.join(desc))
+        if p.rest>=2:lines.append('已觉醒技能：'+SK[p.n])
+        else:lines.append(f'个人技能未觉醒：还需{max(0,2-p.rest)}次有效休息。')
+        if p.ally:lines.append('盟友：'+p.ally.n)
         if p.pred:
             bands=' / '.join(B[i] for i in p.pred.get('bet',()))
-            buffs.append(f'GDP预测进行中：第{p.pred["r"]+1}—{p.pred["r"]+2}轮，预测{bands}。')
-        if p.buff[1101]>0:buffs.append(f'百业兴隆：还剩{p.buff[1101]}次演奏强化。')
-        if p.buff[504]>0:buffs.append(f'醉里乾坤：还剩{p.buff[504]}次演奏强化。')
-        if p.buff[1102]>0:buffs.append(f'万物回春：还剩{p.buff[1102]}次休息额外恢复。')
-        if p.buff[402]>0:buffs.append('云朵蹬步：下一次演奏体力消耗-1。')
-        if p.buff['返']==self.g.r:buffs.append('三生回访：本轮可免掷骰回访广场，问运体力消耗-1。')
-        if p.used['救']:buffs.append('开局救助已使用；后续金币归零将破产。')
-        elif self.g.r<=10:buffs.append('开局救助可用：前10轮首次金币归零时补助8金币。')
-        return buffs or ['暂无临时增益状态。']
+            lines.append(f'预测区间：第{p.pred["r"]+1}—{p.pred["r"]+2}轮，猜{bands}。')
+        if p.used['救']:lines.append('开局救助已使用；后续金币归零即破产。')
+        elif self.g and self.g.r<=10:lines.append('开局救助可用：前10轮首次金币归零补助6币。')
+        return lines or ['暂无临时增益状态。']
     def player_status(self,p):
-        b=self.modal(p.n+' · 状态详情')
+        b=self.modal(p.n+' · 状态效果与卡牌')
         v=tile(b)
         state='已破产出局' if p.broke else '正常参赛'
         label(v,f'{p.n}  ·  {state}',20,GOLD)
-        label(v,f'金币 {p.m}  |  体力 {p.e}/{p.cap()}  |  累计恢复 {p.total}/{self.g.goal}',15)
+        label(v,f'金币 {p.m}  |  永久体力 {p.e}/{p.cap()}  +  临时体力 {p.temp}/5  |  累计恢复 {p.total}/{self.g.goal}',15)
         label(v,f'GDP命中 {p.hits}/3  |  演奏熟练度 {p.lvl}/8  |  休息次数 {p.rest}',14)
-        label(v,'当前状态与增益',17,GOLD)
-        for item in self.buff_lines(p):label(v,'• '+item,14)
-        label(b,'已装备卡牌',18,GOLD)
+        label(v,'当前状态与效果（点状态名可单独查看）',17,GOLD)
+        for tag in self.status_tags(p):
+            title,lines=EFFECTS[tag]
+            box=stack(v,4)
+            button(row(box,32),'【'+tag+'】'+title,lambda t=tag:self.show_effect(t),ACCENT if tag in ('缘×2','醉酒','结盟') else PANEL,13)
+            for s in lines:label(box,'  • '+s,12)
+        if p.rest>=2:label(v,'觉醒技能：'+SK[p.n],14,GOLD)
+        else:label(v,'未觉醒：还需'+str(max(0,2-p.rest))+'次有效休息',13,MUTED)
+        label(b,'已装备卡牌（全场唯一 · 仅可战斗掠夺）',18,GOLD)
         if p.h:
-            for k in p.h:label(b,f'{N[k]}（{k}） · {D[k]}',13)
+            for k in p.h:self.card(b,k,None,140)
         else:label(b,'暂无卡牌',13,MUTED)
     def statuses(self):
         b=self.modal('全场状态栏')
-        label(b,'下方显示所有玩家的Buff和成长状态；顶部横向状态条也可直接点选单个玩家。',13,MUTED)
+        label(b,'点顶部任意玩家头像可查看其完整状态效果与卡牌；点状态标签可单独查看效果说明。',13,MUTED)
         for q in self.g.ps:
             v=tile(b)
             label(v,self.status_chip(q),17,GOLD)
-            label(v,('已破产' if q.broke else f'{q.m}金币  ·  {q.e}/{q.cap()}体力  ·  恢复{q.total}/{self.g.goal}  ·  预测{q.hits}/3'),13)
-            for item in self.buff_lines(q):label(v,'• '+item,13)
+            label(v,('已破产' if q.broke else f'{q.m}金币  ·  {q.e}/{q.cap()}+{q.temp}体力  ·  恢复{q.total}/{self.g.goal}  ·  预测{q.hits}/3'),13)
+            for tag in self.status_tags(q):
+                title,lines=EFFECTS[tag]
+                button(row(v,32),'【'+tag+'】'+title,lambda t=tag:self.show_effect(t),ACCENT if tag in ('缘×2','醉酒','结盟') else PANEL,12)
+                for s in lines:label(v,'  • '+s,12)
             label(v,'卡牌：'+'、'.join(N[k] for k in q.h) if q.h else '卡牌：暂无',12,MUTED)
     def ledger(self):
         b=self.modal('全场战报')
@@ -993,20 +1130,37 @@ class River(App):
         token=self.serial
         r=row(self.root,43)
         def speed():
-            self.fast=not self.fast
+            self.bot_delay={0.25:0.9,0.9:1.8,1.8:0.25}.get(self.bot_delay,0.25)
             self.render()
-        for s,f in [('退出',self.quit_game),('规则',self.help),('战报',self.ledger),('有声' if self.sound else '静音',self.mute),('快进' if not self.fast else '常速',speed)]:
-            button(r,s,f,PANEL,13)
+        for s,f in [('退出',self.quit_game),('规则',self.help),('战报',self.ledger),('机器人',self.bot_settings),('有声' if self.sound else '静音',self.mute),('速度·'+{0.25:'快',0.9:'标准',1.8:'慢'}.get(self.bot_delay,'标准'),speed)]:
+            button(r,s,f,PANEL,12)
         r=row(self.root,57)
         pic(r,SPIRITS/(p.n+'_92.png')).size_hint_x=.22
-        button(r,f'{p.n}  /  第{g.r}轮  ·  {g.w}天  ×{W[g.w][0]/100:g}\n{p.m}币   {p.e}/{p.cap()}体   累回{p.total}/{g.goal}   命中{p.hits}/3',self.statuses,PANEL,14)
-        status_scroll=ScrollView(size_hint_y=None,height=dp(39),do_scroll_x=True,do_scroll_y=False,bar_width=dp(2))
-        status_row=BoxLayout(orientation='horizontal',size_hint=(None,1),spacing=dp(5))
+        button(r,f'{p.n}  /  第{g.r}轮  ·  {g.w}天  ×{W[g.w][0]/100:g}\n{p.m}币   {p.e}/{p.cap()}+{p.temp}体   累回{p.total}/{g.goal}   命中{p.hits}/3',self.statuses,PANEL,14)
+        status_scroll=ScrollView(size_hint_y=None,height=dp(88),do_scroll_x=True,do_scroll_y=False,bar_width=dp(2))
+        status_row=BoxLayout(orientation='horizontal',size_hint=(None,1),spacing=dp(6),padding=(dp(2),dp(2)))
         status_row.bind(minimum_width=status_row.setter('width'))
         for q in g.ps:
-            chip=button(status_row,self.status_chip(q),lambda q=q:self.player_status(q),PANEL,12)
-            chip.size_hint_x=None
-            chip.width=dp(max(105,min(185,62+len(self.status_chip(q))*7)))
+            status_card=BoxLayout(orientation='vertical',size_hint_x=None,width=dp(215),spacing=dp(2),padding=dp(3))
+            with status_card.canvas.before:
+                Color(*PANEL)
+                status_rect=RoundedRectangle(radius=[dp(8)])
+            status_card.bind(pos=lambda x,a,sr=status_rect:setattr(sr,'pos',a),size=lambda x,a,sr=status_rect:setattr(sr,'size',a))
+            top=row(status_card,50)
+            av=put(top,TouchImage(source=str(SPIRITS/(q.n+'_92.png')),size_hint_x=None,width=dp(46),fit_mode='contain'))
+            av.bind(on_release=lambda _,q=q:self.player_status(q))
+            button(top,q.n+'\n'+('出局' if q.broke else f'{q.m}币 · {q.e}/{q.cap()}+{q.temp}体'),lambda q=q:self.player_status(q),PANEL,11)
+            tags=row(status_card,30)
+            qtags=self.status_tags(q)
+            for tag in qtags[:3]:
+                tb=button(tags,tag,lambda t=tag:self.show_effect(t),ACCENT if tag in ('缘×2','醉酒','结盟') else PANEL,10)
+                tb.size_hint_x=None
+                tb.width=dp(max(36,len(tag)*10+12))
+            if len(qtags)>3:
+                tb=button(tags,'+'+str(len(qtags)-3),lambda q=q:self.player_status(q),PANEL,10)
+                tb.size_hint_x=None
+                tb.width=dp(34)
+            status_row.add_widget(status_card)
         status_scroll.add_widget(status_row)
         self.root.add_widget(status_scroll)
         b=self.scroll(self.root)
@@ -1016,7 +1170,7 @@ class River(App):
             label(v,g.hint(),15,(.66,.93,.82,1))
         if kind=='move' or title.startswith('石屋'):
             if p.m<=6 or title.startswith('石屋'):
-                relief='首次归零可领8币' if g.r<=10 and not p.used['救'] else '归零将出局'
+                relief='首次归零可领6币' if g.r<=10 and not p.used['救'] else '归零将出局'
                 label(b,f'余额 {p.m}币   /   下轮生活费2币   /   '+relief,13,(1,.69,.45,1))
         if kind=='win':
             if g.teach:self.done.add(g.route)
@@ -1074,14 +1228,17 @@ class River(App):
         if kind=='auto':
             label(b,p.n+'   /   '+('已出局' if p.broke else LOC[g.face]),18)
             label(b,'\n'.join(g.log[-3:]),14)
-            Clock.schedule_once(lambda dt:self.advance(0,token),.25 if self.fast else 1.65)
+            if self.auto_bot:
+                Clock.schedule_once(lambda dt:self.advance(0,token),self.bot_delay)
+            else:
+                button(row(b,55),'继续 · 执行 '+p.n+' 的行动',lambda:self.advance(0,token),ACCENT,15)
         else:
             def actions():
                 label(b,title,17 if kind!='end' else 15)
                 if kind=='cards' and len(opts)>1:
                     label(b,'上下滑动比较全部 %d 张，点插画可放大。'%len(opts),13,GOLD)
                 if title.startswith('石屋'):
-                    label(b,'回收一张可得3币。购卡至少保留1币，行程卡不可回收。',14,MUTED)
+                    label(b,'石屋售卡 + 每三回合自动发卡（传说40% / 史诗30% / 稀有20% / 普通10%）。全局共用一个卡池，一经获取不再回池，仅能战斗掠夺；回收一张得3币，行程卡不可回收。',14,MUTED)
                 for k,s in opts.items():
                     def act(k=k):self.advance(k,token)
                     if kind=='cards':self.card(b,k,act,198 if len(opts)==1 else 150)
